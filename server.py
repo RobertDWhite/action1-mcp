@@ -143,11 +143,15 @@ class Action1:
         return self.request("GET", path, params=params)
 
     def paged(self, path: str, params=None, limit: int = 100) -> dict:
-        """Offset-page (from/limit) until `limit` items or total_items are collected."""
+        """Offset-page (from/limit) until `limit` items or the end is reached.
+
+        Action1 reports total_items as a string, sometimes a lower bound ("25+").
+        """
         limit = max(1, min(limit, MAX_ITEMS))
         params = dict(params or {})
         items: list = []
-        total = None
+        total: int | None = None
+        exact = False
         offset = 0
         while len(items) < limit:
             page = self.get(path, {**params, "from": offset, "limit": min(PAGE, limit - len(items))})
@@ -156,16 +160,23 @@ class Action1:
                 break
             batch = page.get("items") or []
             items.extend(batch)
-            if page.get("total_items") not in (None, ""):
-                total = int(page["total_items"])
             offset += len(batch)
-            # Unpaged lists carry no total_items: one request is everything.
-            if not batch or total is None or offset >= total:
+            raw = str(page.get("total_items") or "").strip()
+            if raw:
+                exact = not raw.endswith("+")
+                total = int(raw.rstrip("+") or 0)
+            if not batch:
                 break
+            if exact and offset >= total:
+                break
+            # Unpaged lists carry no total; lower-bound totals page via next_page.
+            if not raw or (not exact and not page.get("next_page")):
+                break
+        more = (total is not None and total > min(len(items), limit)) or (not exact and total is not None and len(items) >= limit)
         return {
             "count": len(items[:limit]),
-            "total": total,
-            "truncated": bool(total and total > limit),
+            "total": total if exact or total is None else f"{total}+",
+            "truncated": more,
             "items": items[:limit],
         }
 
@@ -207,6 +218,21 @@ def _slim_endpoint(e: dict) -> dict:
     if isinstance(mu, dict):
         slim["missing_updates"] = {k: v for k, v in mu.items() if not isinstance(v, (list, dict))}
     return slim or e
+
+
+UPDATE_VERSION_FIELDS = ("id", "version", "release_date", "security_severity", "status",
+                         "reboot_exit_codes", "KB_number", "kb_number", "os", "install_type")
+
+
+def _slim_update(u: dict) -> dict:
+    slim = {k: v for k, v in u.items()
+            if k not in ("self", "versions", "internal_notes") and not isinstance(v, (dict, list))
+            or k in ("organization_ids",)}
+    if isinstance(u.get("versions"), list):
+        slim["versions"] = [_pick(v, UPDATE_VERSION_FIELDS) for v in u["versions"]]
+    if isinstance(u.get("endpoints"), list):
+        slim["endpoints"] = u["endpoints"]
+    return slim
 
 
 def _yn(v: bool | None) -> str | None:
@@ -332,19 +358,24 @@ def list_endpoint_groups(org_id: str = "", include_members: bool = False) -> dic
 
 @mcp.tool(annotations=READ)
 def list_missing_updates(org_id: str = "", endpoint_id: str = "", severity: str = "",
-                         approval_status: str = "", limit: int = 200) -> dict:
+                         approval_status: str = "", limit: int = 200, full: bool = False) -> dict:
     """Missing OS and third-party updates.
 
     Without endpoint_id: org-wide list (one row per update, with affected counts).
     With endpoint_id: updates missing on that endpoint.
     severity: Critical | Important | Moderate | Low | Unspecified | Other.
     approval_status: New | Approved | Declined.
+    Each row's `id` is the package_id and versions[].version the version to pass
+    to install_updates(packages={package_id: version}). full: raw records.
     """
     org = _org(org_id)
     params = _clean({"security_severity": severity, "approval_status": approval_status})
     path = (f"/endpoints/managed/{org}/{endpoint_id}/missing-updates" if endpoint_id
             else f"/updates/{org}")
-    return a1().paged(path, params, limit=limit)
+    res = a1().paged(path, params, limit=limit)
+    if not full:
+        res["items"] = [_slim_update(u) for u in res["items"]]
+    return res
 
 
 @mcp.tool(annotations=READ)
@@ -361,6 +392,10 @@ def list_installed_software(endpoint_id: str, org_id: str = "", search: str = ""
     """Installed applications on one endpoint."""
     org = _org(org_id)
     res = a1().paged(f"/installed-software/{org}/data/{endpoint_id}", limit=MAX_ITEMS)
+    res["items"] = [
+        {k: v for k, v in (row.get("fields") or row).items() if not k.startswith("_") and k != "order_by"}
+        for row in res["items"]
+    ]
     if search:
         s = search.lower()
         res["items"] = [a for a in res["items"] if s in str(a).lower()]
@@ -524,7 +559,8 @@ def install_updates(endpoint_ids: list[str] | None = None, group_ids: list[str] 
                     confirm: bool = False) -> dict:
     """Install missing updates on endpoints and/or groups now.
 
-    Scope (pick one): packages = {package_id: version} from list_missing_updates
+    Scope (pick one): packages = {package_id: version} (row id and versions[].version)
+    from list_missing_updates
     for specific updates; severities = e.g. ["Critical","Important"]; neither =
     all missing updates. approved_only: only updates approved in Action1.
     reboot: if_required (users get reboot_delay_minutes warning) | never.

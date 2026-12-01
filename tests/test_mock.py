@@ -16,6 +16,12 @@ def handler(req: httpx.Request):
         return httpx.Response(200, json={"items": EPS[f:f+l], "total_items": str(len(EPS)), "from": str(f), "limit": str(l)})
     if p.startswith("/endpoints/managed/org1/e"):
         return httpx.Response(200, json=EPS[int(p.rsplit("e",1)[1])])
+    if p == "/automations/instances/org1" and req.method == "GET":
+        f, l = int(req.url.params["from"]), int(req.url.params["limit"])
+        runs = [{"id": f"r{i}"} for i in range(30)][f:f+l]
+        more = f + l < 30
+        return httpx.Response(200, json={"items": runs, "total_items": f"{f+len(runs)}+" if more else str(f+len(runs)),
+                                         "next_page": "x" if more else ""})
     if p == "/reports/all":
         return httpx.Response(200, json={"items": [{"id": "r1"}]})
     if p == "/scripts/all/s1":
@@ -27,6 +33,8 @@ c = server.a1(); c._http = httpx.Client(transport=httpx.MockTransport(handler))
 r = server.list_endpoints(limit=300); assert r["count"] == 300 and r["total"] == 450 and r["truncated"], r["count"]
 assert "list" not in r["items"][0]["missing_updates"]
 r = server.list_endpoints(limit=1000); assert r["count"] == 450 and not r["truncated"]
+r = server.list_automation_runs(limit=500); assert r["count"] == 30 and r["total"] == 30, r["total"]
+r = server.list_automation_runs(limit=10); assert r["count"] == 10 and r["truncated"] and str(r["total"]).endswith("+"), r
 assert server.list_reports()["items"][0]["id"] == "r1"
 n = len(calls)
 pv = server.install_updates(endpoint_ids=["e1"], severities=["Critical"])
