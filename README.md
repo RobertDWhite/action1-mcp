@@ -6,7 +6,7 @@ inventory, missing updates, vulnerabilities, installed software, reports, and
 remote actions (install updates, reboot, run library scripts).
 
 Streamable HTTP on one port, bearer-gated `/mcp`, open `/healthz`.
-Image: `registry.internal.white.fm/action1-mcp`. Manifests live in
+Build and push the image to your own registry. My deployment manifests live in
 `whitehouse-rke2/apps/ai/action1-mcp`.
 
 ## Tools
@@ -56,5 +56,5 @@ python tests/test_mock.py   # offline, against a mocked Action1 API
 
 ```sh
 docker buildx build --platform linux/amd64,linux/arm64 \
-  -t registry.internal.white.fm/action1-mcp:0.1.0 --push .
+  -t <your-registry>/action1-mcp:0.1.0 --push .
 ```
